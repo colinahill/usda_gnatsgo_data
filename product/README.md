@@ -30,7 +30,7 @@ diagnostics subgroup), all at the region's native resolution:
 |---|---|---|---|
 | `{region}/soil_properties` | `(depth_interval, y, x)` | 30 m | 22 depth-indexed arrays: water storage and retention, organic carbon, particle-size fractions, bulk density, chemistry |
 | `{region}/soil_properties/diagnostics` | `(depth_interval, y, x)` | 30 m | sand/silt/clay coverage pair |
-| `{region}/map_unit_properties` | `(y, x)` | 30 m | 19 arrays: `mukey`, crop productivity, root zone, wetland percent, terrain, surface texture |
+| `{region}/map_unit_properties` | `(y, x)` | 30 m | 28 arrays: `mukey`, crop productivity, root zone, wetland percent, terrain, surface texture, hydrologic soil group, drainage class |
 
 - **CRS**: coordinates are pixel centres (metres or degrees per the table
   above); a CF `spatial_ref` variable carries the WKT and GeoTransform, so
@@ -82,7 +82,8 @@ same data. This table grows with each release:
 Minor versions are new USDA data releases; a major version bump marks a
 breaking structural change (re-chunking, re-gridding, changed variable
 semantics). New variables may be added to the current store additively
-without a version change.
+without a version change; each addition gets a new tag (`-r2`, `-r3`, …), and
+the earlier tags still return the arrays as first published.
 
 ## Included parameters
 
@@ -143,10 +144,15 @@ covered map units.
 | `elevation` | float32 / NaN | m | Representative elevation |
 | `aspect` | float32 / NaN | ° | Representative aspect, clockwise from north |
 | `texture_class` | uint16 / 65535 | code | Surface texture group, integer-coded — decode with the array's `class_names` attr |
+| `hsg_pct_a`, `hsg_pct_b`, `hsg_pct_c`, `hsg_pct_d`, `hsg_pct_ad`, `hsg_pct_bd`, `hsg_pct_cd` | uint8 / 255 | % | Percent of the map unit in hydrologic soil group A, B, C, D, A/D, B/D, C/D: the summed component percent of components in that group, not normalized. Components missing a hydrologic group or a component percent are not counted. **255 = no component in the map unit has both a hydrologic group and a component percent**; 0 = the map unit has rated components, none in this group |
+| `hydgrpdcd` | uint8 / 255 | code | Hydrologic soil group, dominant condition (NRCS `muaggatt`): 1 A, 2 B, 3 C, 4 D, 5 A/D, 6 B/D, 7 C/D. 255 = not rated |
+| `drclassdcd` | uint8 / 255 | code | Drainage class, dominant condition (NRCS `muaggatt`): 1 excessively, 2 somewhat excessively, 3 well, 4 moderately well, 5 somewhat poorly, 6 poorly, 7 very poorly drained, 8 subaqueous. 255 = not rated |
 
 Integer arrays keep their sentinel values when opened with xarray (no NaN
 masking / float upcasting); each sentinel's meaning is in the array's
-`missing_value_semantics` attribute.
+`missing_value_semantics` attribute. The categorical arrays (`texture_class`,
+`hydgrpdcd`, `drclassdcd`) carry a `class_names` attribute: a dict from each
+code (as a string) to its class name, plus CF `flag_values` / `flag_meanings`.
 
 ## Reading the data
 
@@ -184,6 +190,12 @@ profile = soil[["aws", "soc", "organic_matter", "ph"]].sel(x=x, y=y, method="nea
 # decode the surface texture class
 tex = int(mapunit["texture_class"].sel(x=x, y=y, method="nearest"))
 name = mapunit["texture_class"].attrs["class_names"][str(tex)]
+
+# hydrologic soil group: dominant condition, and the percent in each group
+code = int(mapunit["hydgrpdcd"].sel(x=x, y=y, method="nearest"))
+group = mapunit["hydgrpdcd"].attrs["class_names"].get(str(code))  # None where 255
+hsg_names = [v for v in mapunit.data_vars if v.startswith("hsg_pct_")]
+percents = mapunit[hsg_names].sel(x=x, y=y, method="nearest")
 ```
 
 ## Processing
@@ -210,6 +222,12 @@ rasters in four steps:
      `ksat` takes the least transmissive (minimum) horizon of the dominant
      component; terrain and `texture_class` take the dominant component's
      representative value directly.
+   - *Hydrologic soil group and drainage class*: each `hsg_pct_*` array is the
+     summed component percent of the map unit's components in that
+     hydrologic soil group (`component.hydgrp`), without normalizing;
+     components missing a group or a percent are not counted. `hydgrpdcd` and `drclassdcd`
+     are NRCS's own dominant-condition values from the `muaggatt` table,
+     copied unchanged and integer-coded.
    - *Valu1 parameters* (`aws`, `soc`, NCCPI, root zone, `droughty`,
      `pwsl1pomu`, component sums): the 2026 release no longer includes USDA's
      precomputed "valu1" table, so these are reconstructed from the relational
@@ -245,9 +263,16 @@ Processing code (MIT licensed): https://github.com/colinahill/usda_gnatsgo_data
   GeoPackage, SSURGO schema 2.3.3, plus 12 regional 30 m map-unit rasters,
   25.2 billion cells). Retrieved from the
   [USDA NRCS gNATSGO page](https://www.nrcs.usda.gov/resources/data-and-reports/gridded-national-soil-survey-geographic-database-gnatsgo).
-- **Audit artifacts**: the source manifest (with SHA-256 checksums),
-  validation reports, and per-property coverage tables are published under
-  `audit/2026-02-13/` in this product.
+- **Audit artifacts**, published under `audit/2026-02-13/` in this product:
+  `source_manifest.parquet` (every source file with its size and SHA-256),
+  `schema_report.json` (the release date, grid checks, and the source tables
+  and columns the pipeline reads), `scientific_report.json` (the checks run on
+  the derived tables before rasterizing, and how often `hydgrpdcd` agrees with
+  the largest `hsg_pct_*`), `horizon_diagnostics.parquet` (per-property
+  coverage: contributing thickness and component percent for each map unit,
+  depth interval and horizon property), `terrain_audit.parquet` (the component
+  each map unit's terrain values come from), and `texture_classes.json` (the
+  `texture_class` code table).
 - **Caveat**: the Valu1-family arrays are a reconstruction, not USDA's own
   published table (which no longer exists for this release); see the
   processing repository for the verification status of each family.

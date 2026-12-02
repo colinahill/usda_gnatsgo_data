@@ -1,10 +1,11 @@
-"""Map-unit-level derivations: terrain (dominant component) and surface texture."""
+"""Map-unit-level derivations: terrain (dominant component), surface texture,
+hydrologic soil group percents, and muaggatt class codes."""
 
 from __future__ import annotations
 
 import polars as pl
 
-from . import aggregate
+from . import aggregate, config
 
 TERRAIN_COLUMNS = {
     "slope": "slope_r",
@@ -64,3 +65,46 @@ def surface_texture(components: pl.DataFrame, horizons: pl.DataFrame, chtextureg
         .select("mukey", "texture", "texdesc")
         .sort("mukey")
     )
+
+
+def _require_domain(series: pl.Series, allowed: tuple[str, ...], label: str) -> None:
+    unknown = sorted(set(series.drop_nulls().unique()) - set(allowed))
+    if unknown:
+        raise ValueError(f"{label}: values outside the expected domain {list(allowed)}: {unknown}")
+
+
+def hydrologic_group_percent(components: pl.DataFrame) -> pl.DataFrame:
+    """Summed comppct_r per hydrologic soil group, one hsg_pct_* column each.
+
+    Raw sums, not normalized. A component counts only when it has both a hydgrp
+    and a comppct_r; a map unit with none is left out, so its pixels keep the
+    fill value.
+    """
+    _require_domain(components["hydgrp"], config.HYDROLOGIC_GROUPS, "component.hydgrp")
+    return (
+        components.filter(pl.col("hydgrp").is_not_null() & pl.col("comppct_r").is_not_null())
+        .group_by("mukey")
+        .agg(
+            pl.col("comppct_r").filter(pl.col("hydgrp").eq(group)).sum().alias(config.hsg_column(group))
+            for group in config.HYDROLOGIC_GROUPS
+        )
+        .sort("mukey")
+    )
+
+
+def muaggatt_classes(muaggatt: pl.DataFrame) -> pl.DataFrame:
+    """The muaggatt dominant-condition columns as their fixed integer codes
+    (VariableSpec.class_names); nulls stay null."""
+    specs = [v for v in config.VARIABLES if v.algorithm_id == "muaggatt_dominant_condition"]
+    for spec in specs:
+        field = spec.source_fields[0]
+        _require_domain(muaggatt[field], tuple(spec.class_names.values()), f"muaggatt.{field}")
+    return muaggatt.select(
+        "mukey",
+        *[
+            pl.col(spec.source_fields[0])
+            .replace_strict({name: code for code, name in spec.class_names.items()}, return_dtype=pl.UInt8)
+            .alias(spec.name)
+            for spec in specs
+        ],
+    ).sort("mukey")

@@ -21,8 +21,9 @@ columns is preserved in `docs/reference/` (`rasterization_column_catalog.csv`,
    `source.REQUIRED_COLUMNS` / `extract.TABLES` for any new source columns.
 3. `make intermediates` (rebuilds the derived Parquet), then
    `usda-gnatsgo init-store …` (creates just the new empty arrays — additive,
-   safe on the published store) and
-   `usda-gnatsgo rasterize … --variables <name>`.
+   safe on the published store),
+   `usda-gnatsgo rasterize … --variables <name>`, and `usda-gnatsgo release …`
+   (tags the extended snapshot `{release}-rN`).
 4. Update this document and `data-reference.md` §4.
 
 Every entry below lists the **decisions required** before inclusion. Anything
@@ -31,7 +32,7 @@ without an approved aggregation operator must stay `deferred` (config enforces
 
 ---
 
-## Included in v0.1.0 (41 scientific/identifier arrays + 2 diagnostics)
+## Included in v0.1.0 (50 scientific/identifier arrays + 2 diagnostics)
 
 | Variable | Group | Source | Algorithm |
 |---|---|---|---|
@@ -47,6 +48,8 @@ without an approved aggregation operator must stay `deferred` (config enforces
 | `musumcpct` | map_unit | component | valu1_musumcpct |
 | `slope`, `slope_length`, `elevation`, `aspect` | map_unit | component | dominant_component |
 | `texture_class` | map_unit | chtexturegrp (surface) | dominant_component_surface_texture |
+| `hsg_pct_a`, `_b`, `_c`, `_d`, `_ad`, `_bd`, `_cd` | map_unit | component (`hydgrp`) | component_percent_by_hydrologic_group |
+| `hydgrpdcd`, `drclassdcd` | map_unit | muaggatt | muaggatt_dominant_condition |
 
 ---
 
@@ -123,8 +126,12 @@ precip), `ffd_r` (frost-free days), `elev/slope/slopelenusle` low/high,
 `initsub_r`/`totalsub_r` (subsidence), `albedodry_r`, `cropprodindex`,
 `castorieindex`.
 
-Categorical (dominant condition + dictionary): `drainagecl`, `hydgrp`
-(hydrologic soil group), `hydricrating`, `weg` (wind erodibility group),
+`hydgrp` (hydrologic soil group) is included as the seven `hsg_pct_*`
+percents, with NRCS's dominant condition from `muaggatt.hydgrpdcd`.
+
+Categorical (dominant condition + dictionary): `drainagecl` (the map-unit
+dominant condition is included as `muaggatt.drclassdcd`; per-class component
+percents are not), `hydricrating`, `weg` (wind erodibility group),
 `frostact`, `corcon`/`corsteel` (corrosion), `erocl`, `runoff`,
 `nirrcapcl/scl/unit` + irrigated variants (capability classes),
 `constreeshrubgrp`, `foragesuitgrpid`, `soilslippot`, taxonomy
@@ -139,8 +146,10 @@ dictionary source (`mdstatdom*` domains), fill/dtype.
 
 `muaggatt` ships ~40 pre-aggregated map-unit columns (`slopegraddcp`,
 `slopegradwta`, `brockdepmin`, `wtdepannmin`, `flodfreqdcd`, `pondfreqprs`,
-`aws025wta/aws0100wta/…`, `drclassdcd`, `hydgrpdcd`, `iccdcd`, `niccdcd`,
-`hydclprs`, `musumcpct*`…). Direct per-mukey rasters, no aggregation needed.
+`aws025wta/aws0100wta/…`, `iccdcd`, `niccdcd`, `hydclprs`, `musumcpct*`…).
+Direct per-mukey rasters, no aggregation needed. `hydgrpdcd` and `drclassdcd`
+are included (integer-coded from fixed lists; see
+[data-reference.md](data-reference.md) §4).
 **Decisions**: which to publish (several duplicate our derived arrays — e.g.
 `aws*wta` vs reconstructed `aws`; keep as validation comparators instead?), and
 code dictionaries for the categorical ones. `slopegraddcp`/`slopegradwta`

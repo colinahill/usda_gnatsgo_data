@@ -54,6 +54,7 @@ def pipeline(tmp_path_factory):
             corestrictions_frame,
             horizons_frame,
             mapunit_frame,
+            muaggatt_frame,
         )
 
         extracted = tmp_path / "work" / config.RELEASE_DATE / "extracted"
@@ -65,6 +66,7 @@ def pipeline(tmp_path_factory):
             "corestrictions": corestrictions_frame(),
             "cointerp": cointerp_frame(),
             "mapunit": mapunit_frame(),
+            "muaggatt": muaggatt_frame(),
             "chtexturegrp": chtexturegrp_frame(),
         }.items():
             frame.write_parquet(extracted / f"{name}.parquet")
@@ -157,6 +159,64 @@ def test_map_unit_values(pipeline):
     slope = ds["slope"].values
     assert slope[PIXELS[100]] == pytest.approx(5.0)
     assert np.isnan(slope[PIXELS[200]])
+
+
+def test_hydrologic_group_and_drainage_class_arrays(pipeline):
+    ds = _open(pipeline, "map_unit_properties")
+    # mukey 100: c1 (B, 60 %) and c2 (C/D, 40 %)
+    shares = {name: ds[name].values[PIXELS[100]] for name in ds.data_vars if name.startswith("hsg_pct_")}
+    assert shares == {
+        "hsg_pct_a": 0,
+        "hsg_pct_b": 60,
+        "hsg_pct_c": 0,
+        "hsg_pct_d": 0,
+        "hsg_pct_ad": 0,
+        "hsg_pct_bd": 0,
+        "hsg_pct_cd": 40,
+    }
+    assert ds["hsg_pct_ad"].values[PIXELS[400]] == 100
+    assert ds["hsg_pct_b"].dtype == np.uint8
+    # the water map unit has no rated component: fill in every group, not 0
+    assert ds["hsg_pct_b"].values[PIXELS[200]] == 255
+    assert ds["hsg_pct_b"].values[BACKGROUND] == 255
+
+    hydgrp = ds["hydgrpdcd"]
+    assert hydgrp.values[PIXELS[100]] == 2
+    assert hydgrp.values[PIXELS[400]] == 5
+    assert hydgrp.values[PIXELS[200]] == 255  # not rated in muaggatt
+    assert hydgrp.attrs["class_names"] == {"1": "A", "2": "B", "3": "C", "4": "D", "5": "A/D", "6": "B/D", "7": "C/D"}
+    assert hydgrp.attrs["flag_values"] == [1, 2, 3, 4, 5, 6, 7]
+    assert hydgrp.attrs["flag_meanings"].split()[4] == "a_d"
+
+    drainage = ds["drclassdcd"]
+    assert drainage.values[PIXELS[400]] == 7
+    assert drainage.attrs["class_names"]["7"] == "Very poorly drained"
+    assert drainage.attrs["class_names"]["8"] == "Subaqueous"
+    assert drainage.dtype == np.uint8
+
+
+def _derived_tables(pipeline):
+    import polars as pl
+
+    return [pl.read_parquet(pipeline["derived"] / f"{name}.parquet") for name in ("valu1", "soil_properties")]
+
+
+def test_hydrologic_group_gate_and_agreement(pipeline):
+    import polars as pl
+
+    map_unit = pl.read_parquet(pipeline["derived"] / "map_unit_properties.parquet")
+    report = intermediates.scientific_report(*_derived_tables(pipeline), map_unit)
+    assert report["passed"]
+    # mukeys 100 (B 60 / C/D 40), 300 (D) and 400 (A/D) agree with muaggatt; 200 is not rated
+    assert report["comparisons"] == [{"comparison": "hydgrpdcd_vs_largest_hsg_pct", "map_units": 3, "agreement": 1.0}]
+
+    swapped = map_unit.with_columns(pl.when(pl.col("mukey").eq(100)).then(5).otherwise("hydgrpdcd").alias("hydgrpdcd"))
+    assert intermediates.hydrologic_group_agreement(swapped)["agreement"] == pytest.approx(2 / 3)
+
+    over = map_unit.with_columns(pl.when(pl.col("mukey").eq(100)).then(101.0).otherwise("hsg_pct_b").alias("hsg_pct_b"))
+    report = intermediates.scientific_report(*_derived_tables(pipeline), over)
+    gate = next(c for c in report["checks"] if c["check"] == "hsg_pct_domain")
+    assert not gate["passed"] and not report["passed"]
 
 
 def test_diagnostics_group(pipeline):
@@ -332,6 +392,63 @@ def test_additive_init_creates_only_missing_arrays(pipeline):
     ro = repo.readonly_session("main")
     arr = zarr.open_array(ro.store, path=f"{TEST_REGION.name}/map_unit_properties/mukey", mode="r")
     np.testing.assert_array_equal(arr[:], pipeline["raster"])  # untouched
+
+
+def _store_with_recorded_variables(path, specs):
+    """A store whose arrays for ``specs`` exist (empty) and are recorded as
+    rasterized, which is all ``release`` reads."""
+    repo = icechunk.Repository.open_or_create(icechunk.local_filesystem_storage(str(path)))
+    _add_recorded_variables(repo, specs)
+    return repo
+
+
+def _add_recorded_variables(repo, specs, *, create_arrays=True):
+    session = repo.writable_session("main")
+    if create_arrays:
+        template.init_store(session, variables=specs)
+    for spec in specs:
+        rasterize.record_variable_provenance(session, TEST_REGION.name, spec.name, {})
+    session.commit(f"add {len(specs)} variables")
+
+
+def test_release_tags_an_additive_snapshot_and_verifies_through_that_tag(tmp_path, caplog):
+    """Adding variables after a release gets a -r2 tag, and the read-back check
+    runs through -r2: the original tag lacks the new arrays."""
+    from unittest import mock
+
+    from usda_gnatsgo.cli import release
+
+    added = config.variables_by_name(["hydgrpdcd", "hsg_pct_a"])
+    earlier = [s for s in config.included_variables() if s not in added]
+    store_path = tmp_path / "store"
+    repo = _store_with_recorded_variables(store_path, earlier)
+    with mock.patch.object(config, "included_variables", lambda: earlier):
+        release(store_uri=str(store_path))
+    first = repo.lookup_branch("main")
+
+    _add_recorded_variables(repo, added)
+    with caplog.at_level("INFO"):
+        release(store_uri=str(store_path))
+    revision = f"{config.RELEASE_DATE}-r2"
+    assert repo.lookup_tag(config.RELEASE_DATE) == first
+    assert repo.lookup_tag(revision) == repo.lookup_branch("main")
+    assert f"verified through tag {revision}" in caplog.text
+
+    release(store_uri=str(store_path))  # a re-run reuses the tag on this snapshot
+    assert sorted(repo.list_tags()) == [config.RELEASE_DATE, revision]
+
+
+def test_release_fails_when_the_tagged_snapshot_lacks_an_included_array(tmp_path):
+    """Provenance alone must not pass the release: every included array has to
+    open through the tag."""
+    from usda_gnatsgo.cli import release
+
+    added = config.variables_by_name(["drclassdcd"])
+    store_path = tmp_path / "store"
+    repo = _store_with_recorded_variables(store_path, [s for s in config.included_variables() if s not in added])
+    _add_recorded_variables(repo, added, create_arrays=False)
+    with pytest.raises(typer.Exit):
+        release(store_uri=str(store_path))
 
 
 def test_window_retry_recovers_from_transient_failure(pipeline, monkeypatch):

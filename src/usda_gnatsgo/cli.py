@@ -342,8 +342,7 @@ def rasterize_cmd(
             done = rasterize.rasterized_variables(repo.readonly_session("main"), region_name)
             if all(v.name in done for v in config.included_variables()):
                 tag = _ensure_tag(repo, f"{region_name}-{release.release_date}")
-                if tag:
-                    log.info("region %s complete; tagged %s", region_name, tag)
+                log.info("region %s complete; tag %s", region_name, tag)
 
 
 def _update_texture_attrs(session, region_name: str, work_dir: Path) -> None:
@@ -359,32 +358,40 @@ def _update_texture_attrs(session, region_name: str, work_dir: Path) -> None:
     arr.attrs.update(metadata.texture_class_attrs({int(code): info for code, info in classes.items()}))
 
 
-def _ensure_tag(repo, base: str) -> str | None:
-    """Create a tag for the current main snapshot unless the base tag exists.
+def _ensure_tag(repo, base: str) -> str:
+    """The tag naming main's current snapshot: ``base``, or the first free
+    ``base-r2``, ``base-r3``... when ``base`` names an older snapshot. A tag
+    already on this snapshot is returned as is, so a re-run creates nothing.
 
     Icechunk tags are immutable and names are burned forever on deletion, so
-    NEVER delete a tag: re-runs get a ``-r2``/``-r3``... suffix.
+    NEVER delete a tag.
     """
     import icechunk
 
     snapshot = repo.lookup_branch("main")
-    try:
-        repo.lookup_tag(base)
-    except icechunk.IcechunkError:
-        repo.create_tag(base, snapshot_id=snapshot)
-        return base
-    # base exists; only add a revision tag when it points elsewhere
-    if repo.lookup_tag(base) == snapshot:
-        return None
-    for attempt in range(2, 100):
-        name = f"{base}-r{attempt}"
+    for name in [base, *(f"{base}-r{n}" for n in range(2, 100))]:
         try:
-            repo.lookup_tag(name)
+            if repo.lookup_tag(name) == snapshot:
+                return name
         except icechunk.IcechunkError:
             repo.create_tag(name, snapshot_id=snapshot)
-            log.warning("tag %s already used; tagged as %s", base, name)
+            log.info("created tag %s", name)
             return name
     raise RuntimeError(f"could not create a tag for {base}")
+
+
+def _missing_through_tag(repo, tag: str, specs: list[config.VariableSpec]) -> list[str]:
+    """Array paths of ``specs`` that xarray cannot find, in any region, when the
+    store is opened through ``tag``."""
+    import xarray as xr
+
+    tagged = repo.readonly_session(tag=tag)
+    missing = []
+    for region_name in sorted(config.REGIONS):
+        for group in sorted({spec.group for spec in specs}):
+            ds = xr.open_zarr(tagged.store, group=f"{region_name}/{group}", chunks=None)
+            missing.extend(f"{region_name}/{s.array_path}" for s in specs if s.group == group and s.name not in ds)
+    return missing
 
 
 @app.command()
@@ -487,8 +494,6 @@ def release(
     credentials_file: CredsOpt = None,
 ):
     """Phase 7: tag the release (refuses while any (region, variable) pair is missing)."""
-    import xarray as xr
-
     storage = _resolve_storage(store_uri, account, credentials_file)
     repo = store.open_repo(storage)
     session = repo.readonly_session("main")
@@ -503,14 +508,14 @@ def release(
         raise typer.Exit(code=1)
 
     tag = _ensure_tag(repo, config.RELEASE_DATE)
-    log.info("release tag: %s", tag or f"{config.RELEASE_DATE} (already at this snapshot)")
+    log.info("release tag: %s", tag)
 
-    # reopen through the tag and re-run critical read checks
-    tagged = repo.readonly_session(tag=config.RELEASE_DATE)
-    for region_name in sorted(config.REGIONS):
-        ds = xr.open_zarr(tagged.store, group=f"{region_name}/map_unit_properties", chunks=None)
-        assert "mukey" in ds
-    log.info("release %s verified through the tag for all %d regions", config.RELEASE_DATE, len(config.REGIONS))
+    # reopen through the tag and check that every included array is there
+    missing = _missing_through_tag(repo, tag, specs)
+    if missing:
+        log.error("tag %s is missing %d arrays, e.g. %s", tag, len(missing), missing[:5])
+        raise typer.Exit(code=1)
+    log.info("release %s verified through tag %s for all %d regions", config.RELEASE_DATE, tag, len(config.REGIONS))
 
 
 @app.command()

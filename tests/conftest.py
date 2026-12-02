@@ -122,6 +122,7 @@ def components_frame() -> pl.DataFrame:
             localphase=None,
             hydricrating="No",
             drainagecl="Well drained",
+            hydgrp="B",
             slope_r=5.0,
             slopelenusle_r=50.0,
             elev_r=250.0,
@@ -138,6 +139,7 @@ def components_frame() -> pl.DataFrame:
             localphase=None,
             hydricrating="Yes",
             drainagecl="Poorly drained",
+            hydgrp="C/D",
             slope_r=2.0,
             slopelenusle_r=30.0,
             elev_r=240.0,
@@ -155,6 +157,7 @@ def components_frame() -> pl.DataFrame:
             localphase=None,
             hydricrating=None,
             drainagecl=None,
+            hydgrp=None,
             slope_r=None,
             slopelenusle_r=None,
             elev_r=None,
@@ -172,6 +175,7 @@ def components_frame() -> pl.DataFrame:
             localphase=None,
             hydricrating="No",
             drainagecl="Well drained",
+            hydgrp="D",
             slope_r=12.0,
             slopelenusle_r=80.0,
             elev_r=500.0,
@@ -189,6 +193,7 @@ def components_frame() -> pl.DataFrame:
             localphase=None,
             hydricrating="Unranked",
             drainagecl="Very poorly drained",
+            hydgrp="A/D",
             slope_r=1.0,
             slopelenusle_r=100.0,
             elev_r=100.0,
@@ -347,6 +352,16 @@ def mapunit_frame() -> pl.DataFrame:
     ).with_columns(pl.col("mukey").cast(pl.Int64))
 
 
+def muaggatt_frame() -> pl.DataFrame:
+    return pl.DataFrame(
+        {
+            "mukey": [100, 200, 300, 400],
+            "hydgrpdcd": ["B", None, "D", "A/D"],
+            "drclassdcd": ["Well drained", None, "Well drained", "Very poorly drained"],
+        }
+    ).with_columns(pl.col("mukey").cast(pl.Int64))
+
+
 def chtexturegrp_frame() -> pl.DataFrame:
     return pl.DataFrame(
         {
@@ -368,6 +383,7 @@ def relational_fixture():
         "corestrictions": corestrictions_frame(),
         "cointerp": cointerp_frame(),
         "mapunit": mapunit_frame(),
+        "muaggatt": muaggatt_frame(),
         "chtexturegrp": chtexturegrp_frame(),
     }
 
