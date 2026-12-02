@@ -161,11 +161,15 @@ class _RefreshableCredentials:
 
     def __call__(self) -> icechunk.S3StaticCredentials:
         creds = load_credentials(self.credentials_file)
+        # re-read at least every 15 minutes, and no later than the credentials' own expiry
+        refresh_at = datetime.now(UTC) + timedelta(minutes=15)
+        if creds.get("expires_at"):
+            refresh_at = min(refresh_at, datetime.fromisoformat(creds["expires_at"]))
         return icechunk.S3StaticCredentials(
             access_key_id=creds["access_key_id"],
             secret_access_key=creds["secret_access_key"],
             session_token=creds["session_token"],
-            expires_after=datetime.now(UTC) + timedelta(minutes=15),
+            expires_after=refresh_at,
         )
 
 
