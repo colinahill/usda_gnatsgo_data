@@ -30,7 +30,16 @@ TRANSFORM_TOL_FRACTION = 1e-6  # of a pixel
 # Every relational column the pipeline reads, checked before extraction.
 REQUIRED_COLUMNS: dict[str, tuple[str, ...]] = {
     "mapunit": ("mukey", "muname", "mukind"),
-    "muaggatt": ("mukey", "slopegraddcp", "slopegradwta", "aws025wta", "aws0100wta", "aws0150wta"),
+    "muaggatt": (
+        "mukey",
+        "slopegraddcp",
+        "slopegradwta",
+        "aws025wta",
+        "aws0100wta",
+        "aws0150wta",
+        "hydgrpdcd",
+        "drclassdcd",
+    ),
     "component": (
         "mukey",
         "cokey",
@@ -42,6 +51,7 @@ REQUIRED_COLUMNS: dict[str, tuple[str, ...]] = {
         "localphase",
         "hydricrating",
         "drainagecl",
+        "hydgrp",
         "slope_r",
         "slopelenusle_r",
         "elev_r",

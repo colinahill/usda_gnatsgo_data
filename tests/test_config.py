@@ -11,11 +11,24 @@ def test_variable_names_unique():
 
 def test_included_variable_count():
     included = config.included_variables()
-    # 22 soil_properties + 2 diagnostics + 19 map_unit_properties
-    assert len(included) == 43
+    # 22 soil_properties + 2 diagnostics + 28 map_unit_properties
+    assert len(included) == 52
     assert sum(v.group == "soil_properties" for v in included) == 22
     assert sum(v.group == "soil_properties/diagnostics" for v in included) == 2
-    assert sum(v.group == "map_unit_properties" for v in included) == 19
+    assert sum(v.group == "map_unit_properties" for v in included) == 28
+
+
+def test_hydrologic_group_and_drainage_class_specs():
+    names = [config.hsg_column(group) for group in config.HYDROLOGIC_GROUPS]
+    assert names == [f"hsg_pct_{g}" for g in ("a", "b", "c", "d", "ad", "bd", "cd")]
+    hydgrp, drainage = config.variables_by_name(["hydgrpdcd", "drclassdcd"])[::-1]
+    assert hydgrp.class_names == {1: "A", 2: "B", 3: "C", 4: "D", 5: "A/D", 6: "B/D", 7: "C/D"}
+    assert drainage.class_names[1] == "Excessively drained"
+    assert drainage.class_names[7] == "Very poorly drained"
+    assert drainage.class_names[8] == "Subaqueous"
+    for spec in (hydgrp, drainage, *config.variables_by_name(names)):
+        assert (spec.dtype, spec.fill_value) == ("uint8", 255)
+        assert spec.fill_value not in (spec.class_names or {})
 
 
 def test_variables_by_name_orders_mukey_first():

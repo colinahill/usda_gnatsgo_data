@@ -141,8 +141,9 @@ def extract_table(release: Release, spec: TableSpec, out_path: Path, *, batch_ro
     return sidecar
 
 
-def is_current(release: Release, out_path: Path) -> bool:
-    """True when an existing extract matches the current source fingerprint."""
+def is_current(release: Release, spec: TableSpec, out_path: Path) -> bool:
+    """True when an existing extract matches the current source fingerprint and
+    was read with the same columns and filter as ``spec``."""
     sidecar_path = out_path.with_suffix(".json")
     if not (out_path.exists() and sidecar_path.exists()):
         return False
@@ -150,19 +151,24 @@ def is_current(release: Release, out_path: Path) -> bool:
         sidecar = json.loads(sidecar_path.read_text())
     except json.JSONDecodeError:
         return False
-    return sidecar.get("source") == source_fingerprint(release)
+    return (
+        sidecar.get("source") == source_fingerprint(release)
+        and sidecar.get("columns") == list(spec.columns)
+        and sidecar.get("where") == spec.where
+    )
 
 
 def extract_all(release: Release, work_dir: Path, *, tables: list[str] | None = None, force: bool = False) -> Path:
     """Extract every required table under ``work_dir/{release}/extracted/``.
 
-    Existing extracts with a matching source fingerprint are reused.
+    Existing extracts with a matching source fingerprint, columns and filter are
+    reused.
     """
     out_dir = Path(work_dir) / release.release_date / "extracted"
     for name in tables or list(TABLES):
         spec = TABLES[name]
         out_path = out_dir / f"{name}.parquet"
-        if not force and is_current(release, out_path):
+        if not force and is_current(release, spec, out_path):
             log.info("reusing existing extract %s", out_path)
             continue
         extract_table(release, spec, out_path)

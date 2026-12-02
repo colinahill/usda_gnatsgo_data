@@ -5,8 +5,9 @@ Outputs under ``work/{release}/derived/`` (all written atomically, tmp+rename):
 - valu1.parquet                mukey + all 57 Valu1 parameters (source names)
 - soil_properties.parquet      (mukey, depth_interval) x 22 value columns +
                                the shared particle-size diagnostics pair
-- map_unit_properties.parquet  mukey x 18 value columns (everything 2-D except
-                               the mukey array itself), texture as int codes
+- map_unit_properties.parquet  mukey x 27 value columns (everything 2-D except
+                               the mukey array itself), texture and the
+                               muaggatt classes as int codes
 - horizon_diagnostics.parquet  per-property coverage (audit artifact)
 - terrain_audit.parquet        dominant-component selection audit
 - texture_classes.json         integer code -> texture name/description
@@ -89,6 +90,7 @@ def build_intermediates(release: Release, work_dir: Path) -> dict:
     corestrictions = _read(extract_dir, "corestrictions")
     cointerp = _read(extract_dir, "cointerp")
     mapunit_df = _read(extract_dir, "mapunit")
+    muaggatt = _read(extract_dir, "muaggatt")
     chtexturegrp = _read(extract_dir, "chtexturegrp")
 
     log.info(
@@ -124,10 +126,13 @@ def build_intermediates(release: Release, work_dir: Path) -> dict:
         pl.col("texture").replace_strict(code_by_name, default=None).alias("texture_class")
     ).select("mukey", "texture_class")
 
+    log.info("building hydrologic soil groups and muaggatt classes")
     map_unit = (
         valu1_frame.select("mukey", *MAP_UNIT_VALU1_COLUMNS)
         .join(terrain_values, on="mukey", how="full", coalesce=True)
         .join(texture_coded, on="mukey", how="full", coalesce=True)
+        .join(mapunit.hydrologic_group_percent(components), on="mukey", how="full", coalesce=True)
+        .join(mapunit.muaggatt_classes(muaggatt), on="mukey", how="full", coalesce=True)
         .sort("mukey")
     )
     _write_atomic(map_unit, derived_dir / "map_unit_properties.parquet")
@@ -137,6 +142,8 @@ def build_intermediates(release: Release, work_dir: Path) -> dict:
     )
 
     report = scientific_report(valu1_frame, soil, map_unit)
+    for comparison in report["comparisons"]:
+        log.info("comparison %s", comparison)
     (base / "reports").mkdir(parents=True, exist_ok=True)
     (base / "reports" / "scientific_report.json").write_text(json.dumps(report, indent=2))
     if not report["passed"]:
@@ -186,6 +193,10 @@ def scientific_report(valu1_frame: pl.DataFrame, soil: pl.DataFrame, map_unit: p
     rootzn_bad = map_unit.filter(pl.col("rootznemc") > 150).height
     check("rootzn_capped", rootzn_bad == 0, f"{rootzn_bad} above 150 cm")
 
+    hsg_columns = [config.hsg_column(group) for group in config.HYDROLOGIC_GROUPS]
+    hsg_bad = map_unit.filter(pl.any_horizontal(pl.col(c).lt(0) | pl.col(c).gt(100) for c in hsg_columns)).height
+    check("hsg_pct_domain", hsg_bad == 0, f"{hsg_bad} map units with a group percent outside 0-100")
+
     closure = soil.filter(
         pl.col("sand").is_not_null() & (pl.col("particle_size_contributing_component_percent") >= 80)
     ).with_columns((pl.col("sand") + pl.col("silt") + pl.col("clay")).alias("_sum"))
@@ -196,4 +207,22 @@ def scientific_report(valu1_frame: pl.DataFrame, soil: pl.DataFrame, map_unit: p
     else:
         check("particle_size_closure", True, "no well-covered rows to test")
 
-    return {"checks": checks, "passed": all(c["passed"] for c in checks)}
+    return {
+        "checks": checks,
+        "passed": all(c["passed"] for c in checks),
+        "comparisons": [hydrologic_group_agreement(map_unit)],
+    }
+
+
+def hydrologic_group_agreement(map_unit: pl.DataFrame) -> dict:
+    """Informational: how often muaggatt's hydgrpdcd names the group with the
+    largest hsg_pct_* value. Ties count as the first group in
+    config.HYDROLOGIC_GROUPS order."""
+    columns = [config.hsg_column(group) for group in config.HYDROLOGIC_GROUPS]
+    rated = map_unit.filter(pl.col("hydgrpdcd").is_not_null() & pl.col(columns[0]).is_not_null())
+    agreeing = rated.select((pl.concat_list(columns).list.arg_max() + 1).eq(pl.col("hydgrpdcd")).sum()).item()
+    return {
+        "comparison": "hydgrpdcd_vs_largest_hsg_pct",
+        "map_units": rated.height,
+        "agreement": agreeing / rated.height if rated.height else None,
+    }

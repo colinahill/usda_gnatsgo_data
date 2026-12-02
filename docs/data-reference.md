@@ -26,16 +26,18 @@ soil properties rasterized onto each region's native 30 m map-unit grid:
 USDA release bumps **minor** and builds a **fresh store at a new path** (the
 dataset has no time dimension; releases replace, not append). Breaking
 structural changes (re-chunk, re-grid, changed semantics) bump **major**.
-Additive changes (new variables filled into the existing store, see §9) bump
-**patch** or nothing. Old store paths remain readable forever; the release date
-is recorded in root attrs, per-variable attrs, commit metadata, and an
+Additive changes (new variables filled into the existing store, see §9) keep
+the version and the store path: `release` tags the extended snapshot
+`{release}-r2`, `-r3`, …, and earlier tags keep returning the snapshot they
+named. Old store paths remain readable forever; the release
+date is recorded in root attrs, per-variable attrs, commit metadata, and an
 immutable icechunk tag (`2026-02-13`), with per-region tags
 (`conus-2026-02-13`) created as regions complete.
 
 ## 2. Source release
 
 Current input: the gNATSGO 2026-02-13 release —
-`data/gNATSGO_gpkg_02_13_2026.7z` extracting to a 56.75 GB GeoPackage
+`data/gNATSGO_02_13_2026.7z` extracting to a 56.75 GB GeoPackage
 (`gNATSGO_02_13_2026.gpkg`, SSURGO schema 2.3.3, 77 tables) plus 12 regional
 MURASTER/SARASTER GeoTIFF pairs (25.2 billion cells total).
 
@@ -48,12 +50,14 @@ MURASTER/SARASTER GeoTIFF pairs (25.2 billion cells total).
   `RegionSpec` (measured values in `docs/reference/raster_inventory.csv`)
   exactly. Raster value 0 is background, not a mukey.
 - Data relationships: `MURASTER` cell → `mukey` → `mapunit`/`muaggatt` →
-  `component` (`comppct_r`, `majcompflag`, terrain, drainage) → `chorizon`
-  (depths + measurements) → child tables (`chfrags`, `chtexturegrp`,
-  `corestrictions`, `cointerp`).
+  `component` (`comppct_r`, `majcompflag`, terrain, drainage, hydrologic
+  group) → `chorizon` (depths + measurements) → child tables (`chfrags`,
+  `chtexturegrp`, `corestrictions`, `cointerp`).
 - The GeoPackage ships **no valu1 table**; the Valu1 parameters are
-  reconstructed (§6). The 2020 Planetary Computer valu1 and `muaggatt.aws*wta`
-  are validation comparators only and are never joined into output.
+  reconstructed (§6). The 2020 Planetary Computer valu1, `muaggatt.aws*wta` and
+  `muaggatt.slopegraddcp` are validation comparators only and are never joined
+  into output. `muaggatt.hydgrpdcd` and `muaggatt.drclassdcd` are published
+  unchanged (integer-coded, §4).
 
 ### Regions (all grids measured)
 
@@ -103,7 +107,7 @@ cumulative zones (the Valu1 convention), with auxiliary coordinates
 interval — never by combining published layer values (eligibility populations
 differ).
 
-## 4. Variable inventory (v0.1.0: 41 scientific/identifier + 2 diagnostics)
+## 4. Variable inventory (v0.1.0: 50 scientific/identifier + 2 diagnostics)
 
 The single source of truth is `config.VARIABLES` (a frozen `VariableSpec`
 registry with `status: included | deferred`). Summary:
@@ -133,7 +137,31 @@ as an audit artifact, keyed by mukey — traceable through the `mukey` array).
 NaN, dominant component), `texture_class` (uint16, 65535, integer-coded; the
 code → name/description mapping is in the array's `class_names` /
 `class_descriptions` / `flag_values` attrs, built from the release's RV
-`chtexturegrp` domain).
+`chtexturegrp` domain), `hsg_pct_a`, `hsg_pct_b`, `hsg_pct_c`, `hsg_pct_d`,
+`hsg_pct_ad`, `hsg_pct_bd`, `hsg_pct_cd` (uint8 %, 255; summed `comppct_r` per
+hydrologic soil group, not normalized; 255 where the map unit has no component
+with both a `hydgrp` and a `comppct_r`), `hydgrpdcd` and `drclassdcd` (uint8, 255, integer-coded from
+the fixed lists below).
+
+Fixed code lists (`config.HYDROLOGIC_GROUPS`, `config.DRAINAGE_CLASSES`),
+written to each array's `class_names` attr (code → name dict) and CF
+`flag_values` / `flag_meanings`:
+
+| Code | `hydgrpdcd` | `drclassdcd` |
+|---:|---|---|
+| 1 | A | Excessively drained |
+| 2 | B | Somewhat excessively drained |
+| 3 | C | Well drained |
+| 4 | D | Moderately well drained |
+| 5 | A/D | Somewhat poorly drained |
+| 6 | B/D | Poorly drained |
+| 7 | C/D | Very poorly drained |
+| 8 | – | Subaqueous |
+
+These are the complete domains measured in the 2026-02-13 release
+(`component.hydgrp` and `muaggatt.hydgrpdcd`: the 7 groups; `drclassdcd`: the 7
+classes plus `Subaqueous` on 596 map units). Any other value stops
+`build-intermediates`.
 
 Integer sentinels are Zarr fill values only — **no CF `missing_value` /
 `_FillValue` attrs are set** (they would make xarray mask sentinels and upcast
@@ -167,6 +195,16 @@ components, with the denominator published as coverage diagnostics.
 - `dominant_component_surface_texture` — the dominant component's surface
   horizon (lowest `hzdept_r`, ties by ascending `chkey`), RV `chtexturegrp` row
   (`rvindicator = 'Yes'`, ties by ascending `chtgkey`).
+- `component_percent_by_hydrologic_group` — `hsg_pct_*`: per map unit, the
+  summed `comppct_r` of components whose `hydgrp` equals the array's group. A
+  raw sum, not normalized. A component counts only when it has both a `hydgrp`
+  and a `comppct_r`; a map unit with no such component (10,135 map units in the
+  2026-02-13 release: 10,116 with no `hydgrp` at all, 19 whose rated
+  components have no `comppct_r`) is missing (255) in all seven arrays, so "not
+  rated" is distinct from "0% of this group".
+- `muaggatt_dominant_condition` — `hydgrpdcd`, `drclassdcd`: NRCS's own
+  dominant-condition value from `muaggatt`, copied unchanged and coded through
+  the fixed list in §4; missing where `muaggatt` has no value.
 - Profile-ended intervals substitute each component's reported profile bottom
   (max `hzdepb_r`) for the open bottom.
 
@@ -273,13 +311,17 @@ inspect-release → extract → build-intermediates → init-store → rasterize
    (`schema_report.json`). Fails before any expensive work.
 2. **extract** (`extract.py`): bounded SQLite→Parquet streaming of the 8
    required tables (`cointerp` pre-filtered to NCCPI). Atomic writes + JSON
-   sidecars with a source fingerprint; re-runs reuse current extracts.
+   sidecars with a source fingerprint; re-runs reuse an extract only when its
+   source fingerprint, column list and filter all match, so a column added to
+   `source.REQUIRED_COLUMNS` re-extracts that table.
 3. **build-intermediates** (`intermediates.py`): `valu1.parquet` (PK mukey),
    `soil_properties.parquet` (PK mukey, depth_interval),
    `map_unit_properties.parquet` (PK mukey), `horizon_diagnostics.parquet`,
    `terrain_audit.parquet`, `texture_classes.json`, plus
-   `scientific_report.json` gates (uniqueness, domains, non-negativity,
-   particle-size closure) that must pass before raster writes.
+   `scientific_report.json` gates (uniqueness, domains including
+   `hsg_pct_*` in 0–100, non-negativity, particle-size closure) that must pass
+   before raster writes. The report also records, for information, how often
+   `muaggatt.hydgrpdcd` names the group with the largest `hsg_pct_*` value.
 4. **init-store** (`template.py`): groups, coords, attrs, and empty sharded
    arrays (metadata only, never full allocations). **Idempotent and additive**:
    re-running creates only missing arrays, which is also how new variables
@@ -299,7 +341,8 @@ inspect-release → extract → build-intermediates → init-store → rasterize
    re-login message rather than burning the remaining windows on doomed attempts.
    Memory floor per in-flight window ≈ 64 MiB
    (mukey) + one output slice; default 8 workers. A region completing all
-   included variables gets a `{region}-{release}` tag.
+   included variables gets a `{region}-{release}` tag, or the next free
+   `{region}-{release}-rN` when that tag names an older snapshot.
 
    Windows are **checkpointed** every `--commit-every` (default 8): the batch is
    committed and the region's `rasterize_progress` attr records how many leading
@@ -327,9 +370,12 @@ inspect-release → extract → build-intermediates → init-store → rasterize
    check that compares nothing fails as `insufficient sampling` rather than
    passing.
 8. **release**: refuses while any (region, included-variable) pair is missing;
-   creates the immutable `{release}` tag; reopens through the tag and re-reads
-   every region. Tags are never deleted (icechunk burns deleted names); re-runs
-   suffix `-r2`, `-r3`, ….
+   creates the immutable `{release}` tag, or the first free `{release}-r2`,
+   `-r3`, … when `{release}` already names an older snapshot (a correction, or
+   variables added since); a tag already on the current snapshot is reused, so
+   a re-run creates nothing. It then reopens the store through that tag and
+   fails unless every included array opens with xarray in every region. Tags
+   are never deleted (icechunk burns deleted names).
 9. **publish-readme / upload-audit** (`remote.py`): the product landing page
    and `audit/{release}/` artifacts live outside the store prefix (plain S3,
    per-key deletes — the endpoint has no batch delete).
@@ -343,11 +389,12 @@ operator and unit fixtures if the aggregation is new) + derivation wiring in
 ```
 usda-gnatsgo init-store …      # creates just the new empty arrays (additive commit)
 usda-gnatsgo rasterize … --variables new_var
+usda-gnatsgo release …         # tags the extended snapshot {release}-rN
 ```
 
 on the **current published store** — existing data and consumers are
-untouched. Version bumps are reserved for new USDA releases (minor) and
-breaking changes (major). Candidates and their required decisions are cataloged
+untouched, and the earlier tag still returns the store as it was. Version
+bumps are reserved for new USDA releases (minor) and breaking changes (major). Candidates and their required decisions are cataloged
 in [future-variables.md](future-variables.md).
 
 ## 10. Testing and verification
@@ -360,7 +407,8 @@ in [future-variables.md](future-variables.md).
   expired-credential stop), corruption
   caught by validate, and checkpointing (a run interrupted mid-variable resumes
   to a byte-identical array under a single commit, and a foreign shard grid is
-  refused).
+  refused), the additive re-release (`{release}-r2`, verified through that tag,
+  reused on a re-run), and extract re-runs after a column is added.
 - Real-data verification before publishing: `inspect-release` against the
   local release; sampled `validate` for CONUS plus at least one projected and
   one geographic island region; a semantically known location (an Iowa

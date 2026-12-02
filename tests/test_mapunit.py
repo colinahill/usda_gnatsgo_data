@@ -22,6 +22,53 @@ def test_terrain_missing_values_stay_null():
     assert row["slope"] is None and row["elevation"] is None
 
 
+def test_hydrologic_group_percent_sums_component_percent_per_group():
+    components = pl.DataFrame(
+        {
+            "mukey": [1, 1, 1, 1, 2, 2, 3],
+            "cokey": ["a", "b", "c", "d", "e", "f", "g"],
+            "comppct_r": [50.0, 20.0, 20.0, 10.0, 70.0, 30.0, None],
+            "hydgrp": ["A", "A", "B/D", None, None, None, "C"],
+        }
+    )
+    shares = mapunit.hydrologic_group_percent(components)
+    # unrated component d is not counted; map unit 2 has no rated component, and
+    # map unit 3's only rated component has no percent, so both stay missing
+    assert shares["mukey"].to_list() == [1]
+    row = shares.to_dicts()[0]
+    assert (row["hsg_pct_a"], row["hsg_pct_bd"]) == (70.0, 20.0)
+    assert row["hsg_pct_b"] == row["hsg_pct_cd"] == 0.0
+
+
+def test_hydrologic_group_percent_rejects_unknown_groups():
+    components = pl.DataFrame({"mukey": [1], "cokey": ["a"], "comppct_r": [100.0], "hydgrp": ["E"]})
+    with pytest.raises(ValueError, match=r"component\.hydgrp.*\['E'\]"):
+        mapunit.hydrologic_group_percent(components)
+
+
+def test_muaggatt_classes_use_the_fixed_codes():
+    muaggatt = pl.DataFrame(
+        {
+            "mukey": [2, 1, 3],
+            "hydgrpdcd": ["C/D", "A", None],
+            "drclassdcd": ["Subaqueous", "Excessively drained", None],
+        }
+    )
+    coded = mapunit.muaggatt_classes(muaggatt)
+    assert coded.to_dicts() == [
+        {"mukey": 1, "hydgrpdcd": 1, "drclassdcd": 1},
+        {"mukey": 2, "hydgrpdcd": 7, "drclassdcd": 8},
+        {"mukey": 3, "hydgrpdcd": None, "drclassdcd": None},
+    ]
+    assert coded.schema["hydgrpdcd"] == pl.UInt8
+
+
+def test_muaggatt_classes_reject_unknown_values():
+    muaggatt = pl.DataFrame({"mukey": [1], "hydgrpdcd": ["B"], "drclassdcd": ["Drained"]})
+    with pytest.raises(ValueError, match=r"muaggatt\.drclassdcd.*\['Drained'\]"):
+        mapunit.muaggatt_classes(muaggatt)
+
+
 def test_surface_texture_dominant_component_surface_horizon():
     texture = mapunit.surface_texture(components_frame(), horizons_frame(), chtexturegrp_frame())
     by_mukey = {row["mukey"]: row["texture"] for row in texture.to_dicts()}

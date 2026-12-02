@@ -379,6 +379,15 @@ KNOWN_ALGORITHMS: dict[str, str] = {
         "or components named 'Water' summing to >= 80 percent)."
     ),
     "valu1_musumcpct": "Sum of comppct_r over all listed components; never clipped to 100.",
+    "component_percent_by_hydrologic_group": (
+        "Sum of comppct_r over the map unit's components whose hydgrp equals the array's hydrologic "
+        "soil group; a raw sum, not normalized. A component counts only when it has both a hydgrp and "
+        "a comppct_r; a map unit with no such component is missing in all seven arrays."
+    ),
+    "muaggatt_dominant_condition": (
+        "The NRCS muaggatt dominant-condition value for the map unit, copied unchanged and coded "
+        "through the array's fixed class_names list; missing where muaggatt has no value."
+    ),
     # Placeholder for declared-but-deferred variables whose operator has not
     # been reviewed. Only valid while status == 'deferred'.
     "unreviewed": "No approved aggregation operator yet; see docs/future-variables.md.",
@@ -419,6 +428,8 @@ class VariableSpec(FrozenModel):
     missing_value_semantics: str = "zarr fill value; no CF _FillValue attr is set"
     status: Literal["included", "deferred"] = "included"
     comment: str | None = None
+    # fixed integer code -> class name for categorical arrays coded from a known list
+    class_names: dict[int, str] | None = None
 
     @model_validator(mode="after")
     def _check(self):
@@ -433,6 +444,31 @@ class VariableSpec(FrozenModel):
     @property
     def array_path(self) -> str:
         return f"{self.group}/{self.name}"
+
+
+# SSURGO domains, measured in the 2026-02-13 release: component.hydgrp and
+# muaggatt.hydgrpdcd hold exactly these 7 groups; muaggatt.drclassdcd holds the
+# 7 drainage classes (driest first) plus 'Subaqueous'.
+HYDROLOGIC_GROUPS: tuple[str, ...] = ("A", "B", "C", "D", "A/D", "B/D", "C/D")
+DRAINAGE_CLASSES: tuple[str, ...] = (
+    "Excessively drained",
+    "Somewhat excessively drained",
+    "Well drained",
+    "Moderately well drained",
+    "Somewhat poorly drained",
+    "Poorly drained",
+    "Very poorly drained",
+    "Subaqueous",
+)
+
+
+def hsg_column(group: str) -> str:
+    """Array name for one hydrologic soil group's percent ('A/D' -> 'hsg_pct_ad')."""
+    return f"hsg_pct_{group.replace('/', '').lower()}"
+
+
+def _codes(names: tuple[str, ...]) -> dict[int, str]:
+    return dict(enumerate(names, start=1))
 
 
 def _soil(name: str, source_field: str, units: str, long_name: str, **kw) -> VariableSpec:
@@ -857,6 +893,57 @@ VARIABLES: list[VariableSpec] = [
         algorithm_id="dominant_component_surface_texture",
         component_scope="dominant component",
         missing_value_semantics="65535 = missing; codes map to names via the class_names attr",
+    ),
+    # --- Hydrologic soil group and drainage class ---
+    *[
+        VariableSpec(
+            name=hsg_column(group),
+            group="map_unit_properties",
+            dims=DIMS_2D,
+            dtype="uint8",
+            fill_value=255,
+            units="percent",
+            long_name=f"Percent of the map unit in hydrologic soil group {group} (summed comppct_r)",
+            source_table="component",
+            source_fields=("hydgrp", "comppct_r"),
+            algorithm_id="component_percent_by_hydrologic_group",
+            component_scope="components with a hydrologic group and a component percent",
+            valid_range=(0, 100),
+            missing_value_semantics=(
+                "255 = missing: the map unit has no component with both a hydrologic group and a component percent"
+            ),
+        )
+        for group in HYDROLOGIC_GROUPS
+    ],
+    VariableSpec(
+        name="hydgrpdcd",
+        group="map_unit_properties",
+        dims=DIMS_2D,
+        dtype="uint8",
+        fill_value=255,
+        units="1",
+        long_name="Hydrologic soil group, dominant condition (integer-coded)",
+        source_table="muaggatt",
+        source_fields=("hydgrpdcd",),
+        algorithm_id="muaggatt_dominant_condition",
+        component_scope="dominant condition (NRCS muaggatt)",
+        class_names=_codes(HYDROLOGIC_GROUPS),
+        missing_value_semantics="255 = missing (not rated in muaggatt); codes map to names via the class_names attr",
+    ),
+    VariableSpec(
+        name="drclassdcd",
+        group="map_unit_properties",
+        dims=DIMS_2D,
+        dtype="uint8",
+        fill_value=255,
+        units="1",
+        long_name="Drainage class, dominant condition (integer-coded)",
+        source_table="muaggatt",
+        source_fields=("drclassdcd",),
+        algorithm_id="muaggatt_dominant_condition",
+        component_scope="dominant condition (NRCS muaggatt)",
+        class_names=_codes(DRAINAGE_CLASSES),
+        missing_value_semantics="255 = missing (not rated in muaggatt); codes map to names via the class_names attr",
     ),
     # --- Declared-but-deferred examples (documented in docs/future-variables.md) ---
     VariableSpec(

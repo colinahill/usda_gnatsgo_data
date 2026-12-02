@@ -27,7 +27,7 @@ make test      # run the full test suite (synthetic fixtures; no source data nee
 ```
 
 Place the extracted gNATSGO release under `data/` (gitignored). The audited
-archive is `gNATSGO_gpkg_02_13_2026.7z`, ISO release date `2026-02-13`; the
+archive is `gNATSGO_02_13_2026.7z`, ISO release date `2026-02-13`; the
 release date parsed from the source filenames must match
 `config.RELEASE_DATE`. Pipeline intermediates and reports land under `work/`
 (gitignored).
@@ -64,7 +64,8 @@ Streams the eight required tables (`mapunit`, `muaggatt`, `component`,
 NCCPI rules — and `chtexturegrp`) out of the GeoPackage's SQLite in bounded
 batches to typed Parquet under `work/{release}/extracted/`. Each file is
 written atomically with a JSON sidecar recording the source fingerprint and
-row counts; a re-run reuses any extract whose fingerprint still matches
+row counts; a re-run reuses an extract only when its source fingerprint, column
+list and filter all still match, so adding a column re-extracts that table
 (`--force` to redo). Key uniqueness is asserted where expected. Takes a few
 minutes total; `cointerp` (a scan of the largest table) dominates.
 
@@ -73,15 +74,18 @@ minutes total; `cointerp` (a scan of the largest table) dominates.
 The scientific step: turns the extracted tables into one value per map unit
 (and per depth interval) for every variable. Reconstructs all 57 Valu1
 parameters (AWS, SOC, NCCPI, root zone, droughty, PWSL, component sums),
-computes the 18 horizon properties on the 11-interval depth coordinate, and
-selects dominant-component terrain and surface texture. Outputs under
+computes the 18 horizon properties on the 11-interval depth coordinate,
+selects dominant-component terrain and surface texture, sums component percent
+per hydrologic soil group, and codes `muaggatt`'s dominant-condition
+hydrologic group and drainage class. Outputs under
 `work/{release}/derived/`: `valu1.parquet`, `soil_properties.parquet`
 (keyed mukey × depth_interval), `map_unit_properties.parquet` (keyed mukey),
 `horizon_diagnostics.parquet` and `terrain_audit.parquet` (audit artifacts),
 and `texture_classes.json` (the integer-code → texture-name dictionary).
 Finishes by running the scientific gates (key uniqueness, value domains,
 non-negativity, sand+silt+clay closure) and refuses to leave failing
-intermediates in place. ~1–2 minutes for the full national release.
+intermediates in place. A `hydgrp`, `hydgrpdcd` or `drclassdcd` value outside
+its fixed code list also stops the build. ~1–2 minutes for the full national release.
 
 ### 4. `make init-store`
 
@@ -166,8 +170,11 @@ one. The genuine opt-outs (no `data/`, no `work/`) still pass as `skipped`.
 
 The publication gate: refuses while any (region, included-variable) pair is
 missing, then creates the immutable release tag (`2026-02-13`), reopens the
-store through the tag, and re-reads every region as a final check. Tags are
-never deleted or reused — a corrected re-release gets a `-r2` suffix.
+store through that tag, and fails unless every included array opens in every
+region. Tags are never deleted or moved: when the release tag already names an
+older snapshot (a correction, or variables added since), the new snapshot gets
+the next free suffix (`2026-02-13-r2`, `-r3`, …), and a re-run on an
+already-tagged snapshot creates nothing.
 
 ### Publishing extras
 
@@ -192,8 +199,9 @@ Update `config.RELEASE_DATE`, bump the minor `DATASET_VERSION` (new store
 path), place the new source under `data/`, and run the pipeline top to
 bottom. Adding a variable to the current release is lighter: one
 `VariableSpec` entry in `config.py` plus its derivation, then `make
-init-store` (creates just the new arrays) and `make rasterize
-VARIABLES=<name>` — see `docs/future-variables.md`.
+init-store` (creates just the new arrays), `make rasterize VARIABLES=<name>`,
+and `make release` (tags the extended snapshot `{release}-rN`; the earlier tag
+still returns the store as it was) — see `docs/future-variables.md`.
 
 Changing `config.EncodingSpec` (the chunk or shard shape) is a different kind of
 change: it rewrites every array, so it needs a fresh store path and a full

@@ -117,6 +117,8 @@ def variable_attrs(spec: VariableSpec, extra: dict | None = None) -> dict:
         attrs["comment"] = spec.comment
     if spec.dims == config.DIMS_3D:
         attrs["depth_interval_source_suffixes"] = {d.label: d.source_suffix for d in DEPTH_INTERVALS}
+    if spec.class_names:
+        attrs.update(class_attrs(spec.class_names))
     if extra:
         attrs.update(extra)
     return attrs
@@ -141,12 +143,20 @@ def texture_class_table(textures: list[tuple[str, str]]) -> dict[int, dict[str, 
     return {code: {"name": tex, "description": by_texture[tex]} for code, tex in enumerate(sorted(by_texture))}
 
 
-def texture_class_attrs(classes: dict[int, dict[str, str]]) -> dict:
-    """CF categorical attrs for texture_class (codes -> names in attrs, not pixels)."""
-    codes = sorted(classes)
+def class_attrs(names: dict[int, str]) -> dict:
+    """CF categorical attrs plus the code -> name mapping dict (codes are the
+    pixel values; names live in attrs)."""
+    codes = sorted(names)
     return {
         "flag_values": codes,
-        "flag_meanings": " ".join(_cf_sanitize(classes[c]["name"]) for c in codes),
-        "class_names": {str(c): classes[c]["name"] for c in codes},
-        "class_descriptions": {str(c): classes[c]["description"] for c in codes},
+        "flag_meanings": " ".join(_cf_sanitize(names[c]) for c in codes),
+        "class_names": {str(c): names[c] for c in codes},
+    }
+
+
+def texture_class_attrs(classes: dict[int, dict[str, str]]) -> dict:
+    """Categorical attrs for texture_class, plus each code's description."""
+    return {
+        **class_attrs({code: info["name"] for code, info in classes.items()}),
+        "class_descriptions": {str(c): classes[c]["description"] for c in sorted(classes)},
     }
